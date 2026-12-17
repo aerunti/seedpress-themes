@@ -38,7 +38,7 @@ validation as local uploads.
    ```
 
    Arguments are `slug` and source directory (run from the repository root; `seed` is the Seed toolchain launcher, or compile with `seedc tools/package_theme.sd package_theme`). Limits enforced by the packager,
-   `tools/validate.py` and SeedPress:
+   `tools/validate.sd` and SeedPress:
    - decoded ZIP ≤ 256 KB, ≤ 16 entries, stored/uncompressed entries only
      (`ZIP_STORED`), UTF-8 file contents, each file ≤ 60,000 bytes.
    - Allowed entries: `theme.toml` and `templates/<name>` from the allowlist
