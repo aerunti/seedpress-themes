@@ -1,0 +1,242 @@
+#!/usr/bin/env seed
+// Build themes/<slug>.zip.hex from a source directory (SeedPress stored-ZIP).
+import "std.os";
+// Usage: seed tools/package_theme.sd <slug> <source-dir>
+
+fn allowed_templates() -> string {
+  return "layout.html home.html page.html post.html blog.html archive.html search.html login.html forgot_password.html reset_password.html login_2fa.html contact.html style.css admin_editor.js admin_media.js favicon.svg ";
+}
+
+fn fail(msg: string) {
+  print("package-theme: FAIL - " + msg);
+  die(msg);
+}
+
+fn in_list(hay: string, needle: string) -> bool {
+  let i = 0;
+  while i + len(needle) <= len(hay) {
+    let j = 0;
+    while j < len(needle) && byte_at(hay, i + j) == byte_at(needle, j) { j = j + 1; }
+    if j == len(needle) && (i == 0 || byte_at(hay, i - 1) == 32) &&
+       (i + len(needle) == len(hay) || byte_at(hay, i + len(needle)) == 32) {
+      return true;
+    }
+    i = i + 1;
+  }
+  return false;
+}
+
+fn slug_valid(slug: string) -> bool {
+  if len(slug) < 1 || len(slug) > 64 || slug == "default" { return false; }
+  let i = 0;
+  while i < len(slug) {
+    let c = byte_at(slug, i);
+    if !((c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c == 45) { return false; }
+    i = i + 1;
+  }
+  return byte_at(slug, 0) != 45 && byte_at(slug, len(slug) - 1) != 45;
+}
+
+fn lines_of(text: string) -> List[string] {
+  let out = List[string]();
+  let start = 0; let i = 0;
+  while i <= len(text) {
+    if i == len(text) || byte_at(text, i) == 10 {
+      let end = i;
+      if end > start && byte_at(text, end - 1) == 13 { end = end - 1; }
+      push(ref out, text[start..end]);
+      start = i + 1;
+    }
+    i = i + 1;
+  }
+  return out;
+}
+
+fn dir_names(path: string, ref names: List[string]) -> bool {
+  match read_dir(path) {
+    Result.Ok(payload) => {
+      let lines = lines_of(payload);
+      let i = 0;
+      while i < len(lines) {
+        let line = lines[i];
+        let tab = 0;
+        while tab < len(line) && byte_at(line, tab) != 9 { tab = tab + 1; }
+        if tab > 0 { push(ref names, line[0..tab]); }
+        i = i + 1;
+      }
+      return true;
+    }
+    Result.Err(error) => { return false; }
+  }
+}
+
+fn sort_strings(ref items: List[string]) {
+  let i = 1;
+  while i < len(items) {
+    let cur = items[i];
+    let j = i - 1;
+    while j >= 0 && items[j] > cur {
+      items[j + 1] = items[j];
+      j = j - 1;
+    }
+    items[j + 1] = cur;
+    i = i + 1;
+  }
+}
+
+fn crc32(data: string) -> int {
+  let crc = 4294967295;
+  let i = 0;
+  while i < len(data) {
+    crc = crc ^ byte_at(data, i);
+    let b = 0;
+    while b < 8 {
+      if (crc & 1) != 0 { crc = (crc >> 1) ^ 3988292384; }
+      else { crc = crc >> 1; }
+      b = b + 1;
+    }
+    i = i + 1;
+  }
+  return crc ^ 4294967295;
+}
+
+fn put16(ref buf: bytes, off: int, value: int) {
+  buf[off] = u8(value & 255);
+  buf[off + 1] = u8((value >> 8) & 255);
+}
+
+fn put32(ref buf: bytes, off: int, value: int) {
+  buf[off] = u8(value & 255);
+  buf[off + 1] = u8((value >> 8) & 255);
+  buf[off + 2] = u8((value >> 16) & 255);
+  buf[off + 3] = u8((value >> 24) & 255);
+}
+
+fn hex_of(buf: bytes, n: int) -> string {
+  let hc = "0123456789abcdef";
+  let out = "";
+  let i = 0;
+  while i < n {
+    let c = int(buf[i]);
+    out = out + hc[c / 16 .. c / 16 + 1] + hc[c % 16 .. c % 16 + 1];
+    i = i + 1;
+  }
+  return out;
+}
+
+fn main() {
+  let a = args();
+  if len(a) != 2 { fail("usage: package_theme.sd <slug> <source-dir>"); }
+  let slug = a[0]; let src = a[1];
+  if !slug_valid(slug) { fail("invalid slug"); }
+  if stat(src) != 1 { fail("source directory not found: " + src); }
+
+  let names = List[string]();
+  if !dir_names(src, ref names) { fail("cannot list source directory"); }
+  let manifest_path = src + "/theme.toml";
+  if stat(manifest_path) != 0 { fail("theme.toml missing in source directory"); }
+
+  let entries = List[string]();
+  push(ref entries, "theme.toml");
+  let tnames = List[string]();
+  let has_templates = stat(src + "/templates") == 1;
+  if has_templates {
+    if !dir_names(src + "/templates", ref tnames) { fail("cannot list templates"); }
+    sort_strings(ref tnames);
+    let ti = 0;
+    while ti < len(tnames) {
+      if !in_list(allowed_templates(), tnames[ti]) {
+        fail("disallowed template file: " + tnames[ti]);
+      }
+      push(ref entries, "templates/" + tnames[ti]);
+      ti = ti + 1;
+    }
+  }
+  let ni = 0;
+  while ni < len(names) {
+    if names[ni] != "theme.toml" && names[ni] != "templates" {
+      fail("disallowed file/dir in source: " + names[ni]);
+    }
+    ni = ni + 1;
+  }
+  if len(entries) > 16 { fail("more than 16 entries"); }
+
+  let contents = List[string]();
+  let total_content = 0;
+  let ci = 0;
+  while ci < len(entries) {
+    let p = src + "/" + entries[ci];
+    if stat(p) != 0 { fail("not a regular file: " + entries[ci]); }
+    let data = read_file(p);
+    if len(data) > 60000 { fail(entries[ci] + " exceeds 60000 bytes"); }
+    total_content = total_content + len(data);
+    push(ref contents, data);
+    ci = ci + 1;
+  }
+
+  let zip_size = 22;
+  let li = 0;
+  while li < len(entries) {
+    zip_size = zip_size + 30 + len(entries[li]) + len(contents[li]) + 46 + len(entries[li]);
+    li = li + 1;
+  }
+  if zip_size > 262144 { fail("ZIP package exceeds 256 KB"); }
+
+  let buf = buffer(zip_size);
+  let offsets = List[int]();
+  let crcs = List[int]();
+  let off = 0;
+  li = 0;
+  while li < len(entries) {
+    let name = entries[li];
+    let data = contents[li];
+    let crc = crc32(data);
+    push(ref offsets, off);
+    push(ref crcs, crc);
+    put32(ref buf, off, 67324752);
+    put16(ref buf, off + 4, 20); put16(ref buf, off + 6, 0);
+    put16(ref buf, off + 8, 0); put16(ref buf, off + 10, 0);
+    put16(ref buf, off + 12, 23585); // 2026-01-01
+    put32(ref buf, off + 14, crc);
+    put32(ref buf, off + 18, len(data)); put32(ref buf, off + 22, len(data));
+    put16(ref buf, off + 26, len(name)); put16(ref buf, off + 28, 0);
+    let k = 0;
+    while k < len(name) { buf[off + 30 + k] = u8(byte_at(name, k)); k = k + 1; }
+    k = 0;
+    while k < len(data) { buf[off + 30 + len(name) + k] = u8(byte_at(data, k)); k = k + 1; }
+    off = off + 30 + len(name) + len(data);
+    li = li + 1;
+  }
+  let cd_start = off;
+  li = 0;
+  while li < len(entries) {
+    let name = entries[li];
+    let data = contents[li];
+    put32(ref buf, off, 33639248);
+    put16(ref buf, off + 4, 20); put16(ref buf, off + 6, 20);
+    put16(ref buf, off + 8, 0); put16(ref buf, off + 10, 0);
+    put16(ref buf, off + 12, 0); put16(ref buf, off + 14, 23585);
+    put32(ref buf, off + 16, crcs[li]);
+    put32(ref buf, off + 20, len(data)); put32(ref buf, off + 24, len(data));
+    put16(ref buf, off + 28, len(name)); put16(ref buf, off + 30, 0);
+    put16(ref buf, off + 32, 0); put16(ref buf, off + 34, 0);
+    put16(ref buf, off + 36, 0); put32(ref buf, off + 38, 33024);
+    put32(ref buf, off + 42, offsets[li]);
+    let k = 0;
+    while k < len(name) { buf[off + 46 + k] = u8(byte_at(name, k)); k = k + 1; }
+    off = off + 46 + len(name);
+    li = li + 1;
+  }
+  let cd_size = off - cd_start;
+  put32(ref buf, off, 101010256);
+  put16(ref buf, off + 4, 0); put16(ref buf, off + 6, 0);
+  put16(ref buf, off + 8, len(entries)); put16(ref buf, off + 10, len(entries));
+  put32(ref buf, off + 12, cd_size); put32(ref buf, off + 16, cd_start);
+  put16(ref buf, off + 20, 0);
+
+  let _mk = mkdir("themes");
+  let out = "themes/" + slug + ".zip.hex";
+  write_file(out, hex_of(buf, zip_size) + "\n");
+  print("package-theme: wrote " + out + " (" + str(zip_size) + " bytes zip, " +
+      str(total_content) + " bytes content)");
+}

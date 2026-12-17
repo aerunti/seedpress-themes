@@ -34,10 +34,10 @@ validation as local uploads.
    `themes/<slug>.zip.hex` (same format as SeedPress local theme upload):
 
    ```sh
-   python3 tools/package_theme.py my-theme my-theme
+   seed tools/package_theme.sd my-theme my-theme
    ```
 
-   Arguments are `slug` and source directory. Limits enforced by the packager,
+   Arguments are `slug` and source directory (run from the repository root; `seed` is the Seed toolchain launcher, or compile with `seedc tools/package_theme.sd package_theme`). Limits enforced by the packager,
    `tools/validate.py` and SeedPress:
    - decoded ZIP ≤ 256 KB, ≤ 16 entries, stored/uncompressed entries only
      (`ZIP_STORED`), UTF-8 file contents, each file ≤ 60,000 bytes.
@@ -72,7 +72,7 @@ validation as local uploads.
 4. Run the validator and make sure it passes:
 
    ```sh
-   python3 tools/validate.py
+   seed tools/validate.sd
    ```
 
 5. Open a pull request adding `themes/<slug>.zip.hex`, the `registry.json`

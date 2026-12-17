@@ -1,0 +1,595 @@
+#!/usr/bin/env seed
+// Validate registry.json and every themes/<slug>.zip.hex package.
+import "std.os";
+
+fn fail(msg: string) {
+  print("validate-themes: FAIL - " + msg);
+  die(msg);
+}
+
+fn startswith(s: string, p: string) -> bool {
+  if len(s) < len(p) { return false; }
+  let i = 0;
+  while i < len(p) { if byte_at(s, i) != byte_at(p, i) { return false; } i = i + 1; }
+  return true;
+}
+
+fn endswith(s: string, p: string) -> bool {
+  if len(s) < len(p) { return false; }
+  let off = len(s) - len(p);
+  let i = 0;
+  while i < len(p) { if byte_at(s, off + i) != byte_at(p, i) { return false; } i = i + 1; }
+  return true;
+}
+
+fn trim_ws(s: string) -> string {
+  let a = 0; let b = len(s);
+  while a < b && (byte_at(s, a) == 32 || byte_at(s, a) == 9 ||
+        byte_at(s, a) == 10 || byte_at(s, a) == 13) { a = a + 1; }
+  while b > a && (byte_at(s, b - 1) == 32 || byte_at(s, b - 1) == 9 ||
+        byte_at(s, b - 1) == 10 || byte_at(s, b - 1) == 13) { b = b - 1; }
+  return s[a..b];
+}
+
+fn contains(s: string, needle: string) -> bool {
+  if len(needle) == 0 { return true; }
+  let i = 0;
+  while i + len(needle) <= len(s) {
+    let j = 0;
+    while j < len(needle) && byte_at(s, i + j) == byte_at(needle, j) { j = j + 1; }
+    if j == len(needle) { return true; }
+    i = i + 1;
+  }
+  return false;
+}
+
+fn allowed_templates() -> string {
+  return "layout.html home.html page.html post.html blog.html archive.html search.html login.html forgot_password.html reset_password.html login_2fa.html contact.html style.css admin_editor.js admin_media.js favicon.svg ";
+}
+
+fn word_in(hay: string, word: string) -> bool {
+  let i = 0;
+  while i + len(word) <= len(hay) {
+    let j = 0;
+    while j < len(word) && byte_at(hay, i + j) == byte_at(word, j) { j = j + 1; }
+    if j == len(word) && (i == 0 || byte_at(hay, i - 1) == 32) &&
+       (i + len(word) == len(hay) || byte_at(hay, i + len(word)) == 32) {
+      return true;
+    }
+    i = i + 1;
+  }
+  return false;
+}
+
+fn entry_allowed(name: string) -> bool {
+  if name == "theme.toml" { return true; }
+  if !startswith(name, "templates/") { return false; }
+  let rest = name[10..len(name)];
+  if len(rest) < 1 || len(rest) > 80 { return false; }
+  return word_in(allowed_templates(), rest);
+}
+
+fn slug_recall(slug: string) -> bool { return true; }
+
+fn slug_valid(slug: string) -> bool {
+  if len(slug) < 1 || len(slug) > 64 || slug == "default" { return false; }
+  let i = 0;
+  while i < len(slug) {
+    let c = byte_at(slug, i);
+    if !((c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c == 45) { return false; }
+    i = i + 1;
+  }
+  return byte_at(slug, 0) != 45 && byte_at(slug, len(slug) - 1) != 45;
+}
+
+fn skip_ws(s: string, ref pos: int) {
+  while pos < len(s) {
+    let c = byte_at(s, pos);
+    if c == 32 || c == 9 || c == 10 || c == 13 { pos = pos + 1; } else { return; }
+  }
+}
+
+fn hexv(c: int) -> int {
+  if c >= 48 && c <= 57 { return c - 48; }
+  if c >= 65 && c <= 70 { return c - 55; }
+  if c >= 97 && c <= 102 { return c - 87; }
+  return -1;
+}
+
+fn parse_json_string(s: string, ref pos: int, ref out: string) -> bool {
+  out = "";
+  if pos >= len(s) || byte_at(s, pos) != 34 { return false; }
+  pos = pos + 1;
+  while pos < len(s) {
+    let c = byte_at(s, pos);
+    if c == 34 { pos = pos + 1; return true; }
+    if c < 32 { return false; }
+    if c != 92 { out = out + s[pos..pos + 1]; pos = pos + 1; }
+    else {
+      pos = pos + 1;
+      if pos >= len(s) { return false; }
+      let e = byte_at(s, pos);
+      if e == 34 { out = out + "\""; }
+      else if e == 92 { out = out + "\\"; }
+      else if e == 47 { out = out + "/"; }
+      else if e == 98 { out = out + string_from_byte(8); }
+      else if e == 102 { out = out + string_from_byte(12); }
+      else if e == 110 { out = out + "\n"; }
+      else if e == 114 { out = out + "\r"; }
+      else if e == 116 { out = out + "\t"; }
+      else if e == 117 {
+        if pos + 4 >= len(s) { return false; }
+        let cp = 0; let k = 1;
+        while k <= 4 {
+          let h = hexv(byte_at(s, pos + k));
+          if h < 0 { return false; }
+          cp = cp * 16 + h;
+          k = k + 1;
+        }
+        if cp <= 127 { out = out + s[pos + 1 .. pos + 2]; }
+        else if cp <= 2047 {
+          out = out + string_from_byte(192 + cp / 64) +
+              string_from_byte(128 + cp % 64);
+        } else {
+          out = out + string_from_byte(224 + cp / 4096) +
+              string_from_byte(128 + (cp / 64) % 64) +
+              string_from_byte(128 + cp % 64);
+        }
+        pos = pos + 4;
+      }
+      else { return false; }
+      pos = pos + 1;
+    }
+  }
+  return false;
+}
+
+fn string_from_byte(b: int) -> string {
+  let buf = buffer(1);
+  buf[0] = u8(b);
+  return string_from_bytes(buf, 1);
+}
+
+fn skip_number(s: string, ref pos: int, ref ok: bool) {
+  let start = pos;
+  if pos < len(s) && byte_at(s, pos) == 45 { pos = pos + 1; }
+  let digits = 0;
+  while pos < len(s) && byte_at(s, pos) >= 48 && byte_at(s, pos) <= 57 {
+    pos = pos + 1; digits = digits + 1;
+  }
+  if digits == 0 { ok = false; return; }
+  if pos < len(s) && byte_at(s, pos) == 46 {
+    pos = pos + 1; let frac = 0;
+    while pos < len(s) && byte_at(s, pos) >= 48 && byte_at(s, pos) <= 57 {
+      pos = pos + 1; frac = frac + 1;
+    }
+    if frac == 0 { ok = false; return; }
+  }
+  if pos < len(s) && (byte_at(s, pos) == 101 || byte_at(s, pos) == 69) {
+    pos = pos + 1;
+    if pos < len(s) && (byte_at(s, pos) == 43 || byte_at(s, pos) == 45) { pos = pos + 1; }
+    let exp = 0;
+    while pos < len(s) && byte_at(s, pos) >= 48 && byte_at(s, pos) <= 57 {
+      pos = pos + 1; exp = exp + 1;
+    }
+    if exp == 0 { ok = false; return; }
+  }
+  ok = true;
+}
+
+fn skip_value(s: string, ref pos: int, depth: int, ref ok: bool) {
+  ok = false;
+  if depth > 32 { return; }
+  skip_ws(s, ref pos);
+  if pos >= len(s) { return; }
+  let c = byte_at(s, pos);
+  if c == 34 {
+    let tmp = "";
+    if !parse_json_string(s, ref pos, ref tmp) { return; }
+    ok = true; return;
+  }
+  if c == 123 || c == 91 {
+    let close = 125; if c == 91 { close = 93; }
+    pos = pos + 1;
+    skip_ws(s, ref pos);
+    if pos < len(s) && byte_at(s, pos) == close { pos = pos + 1; ok = true; return; }
+    let first = true;
+    while pos < len(s) {
+      if !first {
+        skip_ws(s, ref pos);
+        if pos >= len(s) || byte_at(s, pos) != 44 { return; }
+        pos = pos + 1;
+      }
+      first = false;
+      skip_ws(s, ref pos);
+      if c == 123 {
+        let key = "";
+        if !parse_json_string(s, ref pos, ref key) { return; }
+        skip_ws(s, ref pos);
+        if pos >= len(s) || byte_at(s, pos) != 58 { return; }
+        pos = pos + 1;
+      }
+      let good = false;
+      skip_value(s, ref pos, depth + 1, ref good);
+      if !good { return; }
+      skip_ws(s, ref pos);
+      if pos < len(s) && byte_at(s, pos) == close { pos = pos + 1; ok = true; return; }
+    }
+    return;
+  }
+  if c == 116 && pos + 4 <= len(s) && s[pos..pos + 4] == "true" {
+    pos = pos + 4; ok = true; return;
+  }
+  if c == 102 && pos + 5 <= len(s) && s[pos..pos + 5] == "false" {
+    pos = pos + 5; ok = true; return;
+  }
+  if c == 110 && pos + 4 <= len(s) && s[pos..pos + 4] == "null" {
+    pos = pos + 4; ok = true; return;
+  }
+  let num_ok = false;
+  skip_number(s, ref pos, ref num_ok);
+  ok = num_ok;
+}
+
+fn json_number(s: string, ref pos: int, ref out: string) -> bool {
+  skip_ws(s, ref pos);
+  let start = pos;
+  let ok = false;
+  skip_number(s, ref pos, ref ok);
+  if !ok { return false; }
+  out = s[start..pos];
+  return true;
+}
+
+fn parse_theme_obj(s: string, ref pos: int, ref slug: string,
+    ref name: string, ref version: string, ref desc: string,
+    ref zip: string, ref ok: bool) {
+  ok = false;
+  slug = ""; name = ""; version = ""; desc = ""; zip = "";
+  let has_slug = false; let has_name = false; let has_version = false;
+  let has_desc = false; let has_zip = false;
+  if byte_at(s, pos) != 123 { return; }
+  pos = pos + 1;
+  skip_ws(s, ref pos);
+  if pos < len(s) && byte_at(s, pos) == 125 { pos = pos + 1; return; }
+  let first = true;
+  while pos < len(s) {
+    if !first {
+      skip_ws(s, ref pos);
+      if pos >= len(s) || byte_at(s, pos) != 44 { return; }
+      pos = pos + 1;
+    }
+    first = false;
+    skip_ws(s, ref pos);
+    let key = "";
+    if !parse_json_string(s, ref pos, ref key) { return; }
+    skip_ws(s, ref pos);
+    if pos >= len(s) || byte_at(s, pos) != 58 { return; }
+    pos = pos + 1;
+    skip_ws(s, ref pos);
+    if key == "slug" || key == "name" || key == "version" ||
+       key == "description" || key == "zip" {
+      let value = "";
+      if !parse_json_string(s, ref pos, ref value) { return; }
+      if key == "slug" { if has_slug { return; } slug = value; has_slug = true; }
+      else if key == "name" { if has_name { return; } name = value; has_name = true; }
+      else if key == "version" { if has_version { return; } version = value; has_version = true; }
+      else if key == "description" { if has_desc { return; } desc = value; has_desc = true; }
+      else { if has_zip { return; } zip = value; has_zip = true; }
+    } else {
+      let good = false;
+      skip_value(s, ref pos, 1, ref good);
+      if !good { return; }
+    }
+    skip_ws(s, ref pos);
+    if pos < len(s) && byte_at(s, pos) == 125 {
+      pos = pos + 1;
+      if has_slug && has_name && has_version && has_desc && has_zip { ok = true; }
+      return;
+    }
+  }
+}
+
+fn parse_registry(text: string, ref slugs: List[string],
+    ref names: List[string], ref versions: List[string],
+    ref descs: List[string], ref zips: List[string], ref err: string) -> bool {
+  err = "";
+  let pos = 0;
+  skip_ws(text, ref pos);
+  if pos >= len(text) || byte_at(text, pos) != 123 { err = "registry root must be an object"; return false; }
+  pos = pos + 1;
+  skip_ws(text, ref pos);
+  let version_seen = false; let themes_seen = false;
+  if pos < len(text) && byte_at(text, pos) == 125 { pos = pos + 1; }
+  else {
+    let first = true;
+    while pos < len(text) {
+      if !first {
+        skip_ws(text, ref pos);
+        if pos >= len(text) || byte_at(text, pos) != 44 { err = "invalid JSON in registry"; return false; }
+        pos = pos + 1;
+      }
+      first = false;
+      skip_ws(text, ref pos);
+      let key = "";
+      if !parse_json_string(text, ref pos, ref key) { err = "invalid JSON key"; return false; }
+      skip_ws(text, ref pos);
+      if pos >= len(text) || byte_at(text, pos) != 58 { err = "invalid JSON in registry"; return false; }
+      pos = pos + 1;
+      skip_ws(text, ref pos);
+      if key == "version" {
+        if version_seen { err = "duplicate version"; return false; }
+        let num = "";
+        if !json_number(text, ref pos, ref num) { err = "version must be a number"; return false; }
+        if num != "1" { err = "registry version must be 1"; return false; }
+        version_seen = true;
+      } else if key == "themes" {
+        if themes_seen { err = "duplicate themes"; return false; }
+        if pos >= len(text) || byte_at(text, pos) != 91 { err = "themes must be an array"; return false; }
+        pos = pos + 1;
+        skip_ws(text, ref pos);
+        if pos < len(text) && byte_at(text, pos) == 93 { pos = pos + 1; }
+        else {
+          let tfirst = true;
+          while pos < len(text) {
+            if !tfirst {
+              skip_ws(text, ref pos);
+              if pos >= len(text) || byte_at(text, pos) != 44 { err = "invalid themes array"; return false; }
+              pos = pos + 1;
+            }
+            tfirst = false;
+            skip_ws(text, ref pos);
+            let slug = ""; let name = ""; let version = ""; let desc = ""; let zip = "";
+            let good = false;
+            parse_theme_obj(text, ref pos, ref slug, ref name, ref version, ref desc, ref zip, ref good);
+            if !good { err = "invalid theme entry"; return false; }
+            push(ref slugs, slug); push(ref names, name);
+            push(ref versions, version); push(ref descs, desc); push(ref zips, zip);
+            skip_ws(text, ref pos);
+            if pos < len(text) && byte_at(text, pos) == 93 { pos = pos + 1; break; }
+          }
+        }
+        themes_seen = true;
+      } else {
+        let good = false;
+        skip_value(text, ref pos, 1, ref good);
+        if !good { err = "invalid JSON value"; return false; }
+      }
+      skip_ws(text, ref pos);
+      if pos < len(text) && byte_at(text, pos) == 125 { pos = pos + 1; break; }
+    }
+  }
+  skip_ws(text, ref pos);
+  if pos != len(text) { err = "trailing data in registry JSON"; return false; }
+  if !version_seen || !themes_seen { err = "registry must contain version and themes"; return false; }
+  return true;
+}
+
+fn toml_field(text: string, key: string, ref out: string) -> bool {
+  out = "";
+  let lines = split_lines(text);
+  let i = 0;
+  while i < len(lines) {
+    let t = trim_ws(lines[i]);
+    if len(t) > 0 && byte_at(t, 0) != 35 {
+      let eq = 0;
+      while eq < len(t) && byte_at(t, eq) != 61 { eq = eq + 1; }
+      if eq > 0 && eq < len(t) && trim_ws(t[0..eq]) == key {
+        let raw = trim_ws(t[eq + 1..len(t)]);
+        if len(raw) >= 2 && ((byte_at(raw, 0) == 34 && byte_at(raw, len(raw) - 1) == 34) ||
+            (byte_at(raw, 0) == 39 && byte_at(raw, len(raw) - 1) == 39)) {
+          raw = raw[1..len(raw) - 1];
+        }
+        out = raw;
+        return true;
+      }
+    }
+    i = i + 1;
+  }
+  return false;
+}
+
+fn split_lines(text: string) -> List[string] {
+  let out = List[string]();
+  let start = 0; let i = 0;
+  while i <= len(text) {
+    if i == len(text) || byte_at(text, i) == 10 {
+      let end = i;
+      if end > start && byte_at(text, end - 1) == 13 { end = end - 1; }
+      push(ref out, text[start..end]);
+      start = i + 1;
+    }
+    i = i + 1;
+  }
+  return out;
+}
+
+fn u16(data: bytes, off: int) -> int {
+  return int(data[off]) + int(data[off + 1]) * 256;
+}
+
+fn u32(data: bytes, off: int) -> int {
+  return int(data[off]) + int(data[off + 1]) * 256 +
+      int(data[off + 2]) * 65536 + int(data[off + 3]) * 16777216;
+}
+
+fn crc32_range(data: bytes, start: int, n: int) -> int {
+  let crc = 4294967295;
+  let i = 0;
+  while i < n {
+    crc = crc ^ int(data[start + i]);
+    let b = 0;
+    while b < 8 {
+      if (crc & 1) != 0 { crc = (crc >> 1) ^ 3988292384; }
+      else { crc = crc >> 1; }
+      b = b + 1;
+    }
+    i = i + 1;
+  }
+  return crc ^ 4294967295;
+}
+
+fn utf8_ok(data: bytes, start: int, n: int) -> bool {
+  let i = 0;
+  while i < n {
+    let c = int(data[start + i]);
+    if c < 128 { i = i + 1; }
+    else if (c & 224) == 192 {
+      if i + 1 >= n { return false; }
+      let c2 = int(data[start + i + 1]);
+      if (c2 & 192) != 128 { return false; }
+      i = i + 2;
+    } else if (c & 240) == 224 {
+      if i + 2 >= n { return false; }
+      let c2 = int(data[start + i + 1]); let c3 = int(data[start + i + 2]);
+      if (c2 & 192) != 128 || (c3 & 192) != 128 { return false; }
+      i = i + 3;
+    } else if (c & 248) == 240 {
+      if i + 3 >= n { return false; }
+      let c2 = int(data[start + i + 1]); let c3 = int(data[start + i + 2]);
+      let c4 = int(data[start + i + 3]);
+      if (c2 & 192) != 128 || (c3 & 192) != 128 || (c4 & 192) != 128 { return false; }
+      i = i + 4;
+    } else { return false; }
+  }
+  return true;
+}
+
+fn validate_theme(slug: string, name: string, version: string,
+    desc: string, zip_url: string) {
+  let expected = "https://raw.githubusercontent.com/aerunti/seedpress-themes/main/themes/" +
+      slug + ".zip.hex";
+  if zip_url != expected { fail(slug + ": zip URL must be " + expected); }
+  let hex_path = "themes/" + slug + ".zip.hex";
+  if stat(hex_path) != 0 { fail(slug + ": missing " + hex_path); }
+  let htext = trim_ws(read_file(hex_path));
+  if len(htext) == 0 || len(htext) > 524288 || (len(htext) % 2) != 0 {
+    fail(slug + ": hex package must contain 1..524288 even-length hex chars");
+  }
+  let nbytes = len(htext) / 2;
+  let data = buffer(nbytes);
+  let i = 0;
+  while i < nbytes {
+    let hi = hexv(byte_at(htext, i * 2));
+    let lo = hexv(byte_at(htext, i * 2 + 1));
+    if hi < 0 || lo < 0 { fail(slug + ": hex package contains non-hex characters"); }
+    data[i] = u8(hi * 16 + lo);
+    i = i + 1;
+  }
+  if nbytes == 0 || nbytes > 262144 { fail(slug + ": decoded ZIP size outside 1..262144 bytes"); }
+  let pos = 0; let entries = 0;
+  let manifest = "";
+  let seen = List[string]();
+  while pos + 30 <= nbytes && int(data[pos]) == 80 && int(data[pos + 1]) == 75 &&
+        int(data[pos + 2]) == 3 && int(data[pos + 3]) == 4 {
+    if entries >= 16 { fail(slug + ": ZIP has more than 16 entries"); }
+    let flags = u16(data, pos + 6);
+    let method = u16(data, pos + 8);
+    let crc = u32(data, pos + 14);
+    let comp = u32(data, pos + 18);
+    let uncomp = u32(data, pos + 22);
+    let name_len = u16(data, pos + 26);
+    let extra = u16(data, pos + 28);
+    if (flags & 1) != 0 || method != 0 || comp != uncomp || comp > 60000 {
+      fail(slug + ": entries must be stored/uncompressed and <= 60000 bytes");
+    }
+    if name_len == 0 || name_len > 120 ||
+       pos + 30 + name_len + extra + comp > nbytes {
+      fail(slug + ": malformed ZIP entry");
+    }
+    let name_buf = buffer(name_len);
+    let k = 0;
+    while k < name_len { name_buf[k] = data[pos + 30 + k]; k = k + 1; }
+    let entry_name = string_from_bytes(name_buf, name_len);
+    if contains(entry_name, "..") || contains(entry_name, "\\") ||
+       byte_at(entry_name, 0) == 47 || !entry_allowed(entry_name) {
+      fail(slug + ": disallowed entry " + entry_name);
+    }
+    let si = 0;
+    while si < len(seen) {
+      if seen[si] == entry_name { fail(slug + ": duplicate entry " + entry_name); }
+      si = si + 1;
+    }
+    push(ref seen, entry_name);
+    let start = pos + 30 + name_len + extra;
+    if crc32_range(data, start, comp) != crc { fail(slug + ": CRC mismatch for " + entry_name); }
+    if !utf8_ok(data, start, comp) { fail(slug + ": " + entry_name + " is not valid UTF-8"); }
+    if entry_name == "theme.toml" {
+      let content_buf = buffer(comp);
+      k = 0;
+      while k < comp { content_buf[k] = data[start + k]; k = k + 1; }
+      manifest = string_from_bytes(content_buf, comp);
+    }
+    entries = entries + 1;
+    pos = start + comp;
+  }
+  if entries == 0 || len(manifest) == 0 { fail(slug + ": theme.toml missing from ZIP"); }
+  if pos + 4 > nbytes || int(data[pos]) != 80 || int(data[pos + 1]) != 75 ||
+     int(data[pos + 2]) != 1 || int(data[pos + 3]) != 2 {
+    fail(slug + ": ZIP central directory missing");
+  }
+  let tname = ""; let tversion = ""; let tdesc = "";
+  let _a = toml_field(manifest, "name", ref tname);
+  let _b = toml_field(manifest, "version", ref tversion);
+  let _c = toml_field(manifest, "description", ref tdesc);
+  if len(tname) < 1 || len(tname) > 120 || len(tversion) < 1 ||
+     len(tversion) > 40 || len(tdesc) > 500 {
+    fail(slug + ": invalid theme.toml name/version/description");
+  }
+  if tname != name || tversion != version || tdesc != desc {
+    fail(slug + ": registry name/version/description must match theme.toml");
+  }
+}
+
+fn main() {
+  if stat("registry.json") != 0 { fail("registry.json missing"); }
+  let text = read_file("registry.json");
+  let slugs = List[string](); let names = List[string]();
+  let versions = List[string](); let descs = List[string]();
+  let zips = List[string](); let err = "";
+  if !parse_registry(text, ref slugs, ref names, ref versions, ref descs, ref zips, ref err) {
+    fail("registry.json invalid (" + err + ")");
+  }
+  let i = 0;
+  while i < len(slugs) {
+    let slug = slugs[i];
+    if !slug_valid(slug) { fail("registry.json: invalid slug [" + slug + "]"); }
+    let j = 0;
+    while j < i {
+      if slugs[j] == slug { fail("registry.json: duplicate slug " + slug); }
+      j = j + 1;
+    }
+    if len(names[i]) < 1 || len(names[i]) > 120 { fail(slug + ": invalid name"); }
+    if len(versions[i]) < 1 || len(versions[i]) > 40 { fail(slug + ": invalid version"); }
+    if len(descs[i]) > 500 { fail(slug + ": description too long"); }
+    validate_theme(slug, names[i], versions[i], descs[i], zips[i]);
+    i = i + 1;
+  }
+  if stat("themes") == 1 {
+    match read_dir("themes") {
+      Result.Ok(payload) => {
+        let lines = split_lines(payload);
+        let li = 0;
+        while li < len(lines) {
+          let line = lines[li];
+          let tab = 0;
+          while tab < len(line) && byte_at(line, tab) != 9 { tab = tab + 1; }
+          let fname = line[0..tab];
+          if endswith(fname, ".zip.hex") {
+            let base = fname[0..len(fname) - 8];
+            let found = false;
+            let k = 0;
+            while k < len(slugs) {
+              if slugs[k] == base { found = true; }
+              k = k + 1;
+            }
+            if !found { fail("unregistered theme package: themes/" + fname); }
+          }
+          li = li + 1;
+        }
+      }
+      Result.Err(error) => { fail("cannot read themes directory"); }
+    }
+  }
+  print("validate-themes: OK (" + str(len(slugs)) + " theme(s))");
+}
