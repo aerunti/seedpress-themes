@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Validate registry.json and every theme ZIP in the seedpress-themes repo."""
+"""Validate registry.json and every themes/<slug>.zip.hex package."""
+import io
 import json
 import pathlib
 import re
@@ -14,7 +15,7 @@ ALLOWED_TEMPLATES = {
     "admin_editor.js", "admin_media.js", "favicon.svg",
 }
 SLUG_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$")
-ZIP_RAW = "https://raw.githubusercontent.com/aerunti/seedpress-themes/main/themes/%s.zip"
+HEX_URL = "https://raw.githubusercontent.com/aerunti/seedpress-themes/main/themes/%s.zip.hex"
 
 
 def fail(msg):
@@ -48,16 +49,23 @@ def entry_allowed(name):
     return 1 <= len(rest) <= 80 and rest in ALLOWED_TEMPLATES
 
 
-def validate_theme(entry):
+def validate_theme(entry, hex_path):
     slug = entry["slug"]
-    zip_path = ROOT / "themes" / (slug + ".zip")
-    if not zip_path.is_file():
-        fail(f"{slug}: missing {zip_path.relative_to(ROOT)}")
-    size = zip_path.stat().st_size
-    if size == 0 or size > 262144:
-        fail(f"{slug}: ZIP size {size} outside 1..262144 bytes")
+    if not hex_path.is_file():
+        fail(f"{slug}: missing {hex_path.relative_to(ROOT)}")
+    text = hex_path.read_text(encoding="utf-8").strip()
+    if not text or len(text) > 524288 or len(text) % 2 != 0:
+        fail(f"{slug}: hex package must contain 1..524288 even-length hex chars")
+    if any(c not in "0123456789abcdefABCDEF" for c in text):
+        fail(f"{slug}: hex package contains non-hex characters")
     try:
-        zf = zipfile.ZipFile(zip_path, "r")
+        raw = bytes.fromhex(text)
+    except ValueError as exc:
+        fail(f"{slug}: invalid hex ({exc})")
+    if len(raw) == 0 or len(raw) > 262144:
+        fail(f"{slug}: decoded ZIP size {len(raw)} outside 1..262144 bytes")
+    try:
+        zf = zipfile.ZipFile(io.BytesIO(raw), "r")
     except zipfile.BadZipFile as exc:
         fail(f"{slug}: invalid ZIP ({exc})")
     with zf:
@@ -82,15 +90,11 @@ def validate_theme(entry):
             if info.file_size > 60000:
                 fail(f"{slug}: entry {name} exceeds 60000 bytes")
             try:
-                data = zf.read(info)
+                text_data = zf.read(info).decode("utf-8")
             except Exception as exc:
                 fail(f"{slug}: cannot read {name} ({exc})")
-            try:
-                text = data.decode("utf-8")
-            except UnicodeDecodeError:
-                fail(f"{slug}: entry {name} is not UTF-8 text")
             if name == "theme.toml":
-                manifest = text
+                manifest = text_data
         if manifest is None:
             fail(f"{slug}: theme.toml missing from ZIP")
         tname = toml_field(manifest, "name")
@@ -134,16 +138,15 @@ def main():
             fail(f"{slug}: invalid version")
         if len(entry["description"]) > 500:
             fail(f"{slug}: description too long")
-        expected = ZIP_RAW % slug
+        expected = HEX_URL % slug
         if entry["zip"] != expected:
             fail(f"{slug}: zip URL must be {expected}")
-        validate_theme(entry)
-    # Fail if a ZIP exists in themes/ without a registry entry.
+        validate_theme(entry, ROOT / "themes" / (slug + ".zip.hex"))
     themes_dir = ROOT / "themes"
     if themes_dir.is_dir():
         for path in sorted(themes_dir.iterdir()):
-            if path.is_file() and path.suffix == ".zip" and path.stem not in seen:
-                fail(f"unregistered theme ZIP: {path.relative_to(ROOT)}")
+            if path.is_file() and path.name.endswith(".zip.hex") and path.name[:-8] not in seen:
+                fail(f"unregistered theme package: {path.relative_to(ROOT)}")
     print(f"validate-themes: OK ({len(seen)} theme(s))")
 
 
